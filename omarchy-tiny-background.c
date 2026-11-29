@@ -1,16 +1,17 @@
 // A tiny Wayland background: one color over every output, with one image in
 // the middle. Omarchy's monk mode shows the logo and "MONK" with it.
 //
-// Usage: omarchy-tiny-background <rrggbb> <image.bgra> <width> <height>
+// Usage: omarchy-tiny-background <image.pam> [rrggbb]
 //
-// The image is raw, opaque BGRA pixels already drawn on the background color
-// (Omarchy renders them with ImageMagick: magick in.png -depth 8 BGRA:out.bgra),
-// at twice the size it shows at, so it stays sharp on a 2x display. Nothing here decodes images or draws
+// The image is a PAM file (magick in.png PAM:out.pam), shown centered at half
+// its pixel size so it stays sharp on a 2x display. The color fills the rest:
+// the image's top-left pixel unless one is given. Nothing here decodes images or draws
 // text, and the color fill is a single pixel the compositor stretches to the
 // output (wp_viewporter), so the whole thing costs a few hundred kilobytes
 // beyond the image itself.
 #define _GNU_SOURCE
 #include <errno.h>
+#include <malloc.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -165,14 +166,54 @@ static void registry_global_remove(void *data, struct wl_registry *registry, uin
 
 static const struct wl_registry_listener registry_listener = {registry_global, registry_global_remove};
 
+// Reads a PAM image (what `magick in.png PAM:out.pam` writes): a short text
+// header giving WIDTH, HEIGHT and DEPTH (3 for RGB, 4 for RGBA, at MAXVAL 255),
+// then the pixels, which come back as XRGB8888 for the compositor. Alpha is
+// ignored: the image should already be drawn on its background.
+static uint32_t *load_pam(const char *path, int *width, int *height) {
+  FILE *f = fopen(path, "rb");
+  if (!f)
+    return NULL;
+  char line[128];
+  int depth = 0, maxval = 0, ok = fgets(line, sizeof line, f) && strncmp(line, "P7", 2) == 0;
+  *width = *height = 0;
+  while (ok && fgets(line, sizeof line, f) && strncmp(line, "ENDHDR", 6) != 0) {
+    sscanf(line, "WIDTH %d", width);
+    sscanf(line, "HEIGHT %d", height);
+    sscanf(line, "DEPTH %d", &depth);
+    sscanf(line, "MAXVAL %d", &maxval);
+  }
+  uint32_t *pixels = NULL;
+  if (ok && *width > 0 && *height > 0 && *width <= 16384 && *height <= 16384 && (depth == 3 || depth == 4) && maxval == 255) {
+    size_t count = (size_t)*width * *height;
+    unsigned char *raw = malloc(count * depth);
+    pixels = malloc(count * 4);
+    if (raw && pixels && fread(raw, depth, count, f) == count) {
+      for (size_t i = 0; i < count; i++) {
+        unsigned char *p = raw + i * depth;
+        pixels[i] = 0xff000000u | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+      }
+    } else {
+      free(pixels);
+      pixels = NULL;
+    }
+    free(raw);
+  }
+  fclose(f);
+  return pixels;
+}
+
 int main(int argc, char **argv) {
-  if (argc != 5) {
-    fprintf(stderr, "Usage: %s <rrggbb> <image.bgra> <width> <height>\n", argv[0]);
+  if (argc < 2 || argc > 3) {
+    fprintf(stderr, "Usage: %s <image.pam> [rrggbb]\n", argv[0]);
     return 2;
   }
-  uint32_t color = 0xff000000 | (uint32_t)strtoul(argv[1][0] == '#' ? argv[1] + 1 : argv[1], NULL, 16);
-  image_width = atoi(argv[3]);
-  image_height = atoi(argv[4]);
+  // The image is optional: without it, the color alone. The color is the
+  // image's top-left pixel unless one is given.
+  uint32_t *image = load_pam(argv[1], &image_width, &image_height);
+  uint32_t color = image ? image[0] : 0xff000000u;
+  if (argc == 3)
+    color = 0xff000000u | (uint32_t)strtoul(argv[2][0] == '#' ? argv[2] + 1 : argv[2], NULL, 16);
 
   struct wl_display *display = wl_display_connect(NULL);
   if (!display) {
@@ -190,17 +231,13 @@ int main(int argc, char **argv) {
   void *pixels;
   color_buffer = shm_buffer(1, 1, &pixels);
   *(uint32_t *)pixels = color;
-
-  // The image is optional: without it, the color alone.
-  FILE *f = fopen(argv[2], "rb");
-  if (f && image_width > 0 && image_height > 0) {
+  if (image) {
     image_buffer = shm_buffer(image_width, image_height, &pixels);
-    size_t want = (size_t)image_width * image_height * 4;
-    if (!image_buffer || fread(pixels, 1, want, f) != want)
-      image_buffer = NULL;
+    if (image_buffer)
+      memcpy(pixels, image, (size_t)image_width * image_height * 4);
+    free(image);
+    malloc_trim(0);  // the decoded copy is in the shared buffer now; give it back
   }
-  if (f)
-    fclose(f);
 
   ready = 1;
   for (struct output *o = outputs; o; o = o->next)
