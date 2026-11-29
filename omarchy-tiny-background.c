@@ -1,5 +1,5 @@
 // A tiny Wayland background: one color over every output, with one image in
-// the middle. Omarchy's monk mode shows the logo and "MONK" with it.
+// the middle. Omarchy's agent mode shows the logo and "AGENT" with it.
 //
 // Usage: omarchy-tiny-background <image.pam>
 //
