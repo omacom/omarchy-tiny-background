@@ -2,6 +2,7 @@
 PREFIX ?= /usr
 CFLAGS ?= -Os
 PROTOCOLS_DIR := $(shell pkg-config --variable=pkgdatadir wayland-protocols)
+# xdg-shell only because layer-shell's popup request names xdg_popup.
 PROTOCOLS := protocols/wlr-layer-shell-unstable-v1.xml \
 	$(PROTOCOLS_DIR)/stable/viewporter/viewporter.xml \
 	$(PROTOCOLS_DIR)/stable/xdg-shell/xdg-shell.xml

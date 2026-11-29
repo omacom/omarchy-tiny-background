@@ -1,11 +1,11 @@
 // A tiny Wayland background: one color over every output, with one image in
 // the middle. Omarchy's monk mode shows the logo and "MONK" with it.
 //
-// Usage: omarchy-tiny-background <image.pam> [rrggbb]
+// Usage: omarchy-tiny-background <image.pam>
 //
-// The image is a PAM file (magick in.png PAM:out.pam), shown centered at half
-// its pixel size so it stays sharp on a 2x display. The color fills the rest:
-// the image's top-left pixel unless one is given. Nothing here decodes images or draws
+// The image is an 8-bit PAM file (magick in.png -depth 8 PAM:out.pam), shown
+// centered at half its pixel size so it stays sharp on a 2x display. Its
+// top-left pixel's color fills the rest. Nothing here decodes images or draws
 // text, and the color fill is a single pixel the compositor stretches to the
 // output (wp_viewporter), so the whole thing costs a few hundred kilobytes
 // beyond the image itself.
@@ -43,17 +43,22 @@ struct output {
   struct wp_viewport *viewport, *image_viewport;
 };
 
-static struct wl_buffer *shm_buffer(int width, int height, void **pixels) {
+// A buffer holding a copy of these pixels. The compositor keeps the memory;
+// this side lets go of its file and mapping once the pixels are in.
+static struct wl_buffer *shm_buffer(int width, int height, const uint32_t *pixels) {
   size_t size = (size_t)width * height * 4;
-  int fd = memfd_create("omarchy-monk-mode-background", MFD_CLOEXEC);
-  if (fd < 0 || ftruncate(fd, size) < 0)
+  struct wl_buffer *buffer = NULL;
+  int fd = memfd_create("omarchy-tiny-background", MFD_CLOEXEC);
+  if (fd < 0)
     return NULL;
-  *pixels = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-  if (*pixels == MAP_FAILED)
-    return NULL;
-  struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, size);
-  struct wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, width, height, width * 4, WL_SHM_FORMAT_XRGB8888);
-  wl_shm_pool_destroy(pool);
+  void *data = ftruncate(fd, size) == 0 ? mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+  if (data != MAP_FAILED) {
+    memcpy(data, pixels, size);
+    munmap(data, size);
+    struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, size);
+    buffer = wl_shm_pool_create_buffer(pool, 0, width, height, width * 4, WL_SHM_FORMAT_XRGB8888);
+    wl_shm_pool_destroy(pool);
+  }
   close(fd);
   return buffer;
 }
@@ -61,6 +66,8 @@ static struct wl_buffer *shm_buffer(int width, int height, void **pixels) {
 static void layer_configure(void *data, struct zwlr_layer_surface_v1 *layer_surface, uint32_t serial, uint32_t width, uint32_t height) {
   struct output *o = data;
   zwlr_layer_surface_v1_ack_configure(layer_surface, serial);
+  if (width == 0 || height == 0)
+    return;  // a size of 0 would be a viewporter protocol error
   wl_surface_attach(o->surface, color_buffer, 0, 0);
   wp_viewport_set_destination(o->viewport, width, height);
   if (o->image_surface) {
@@ -204,16 +211,14 @@ static uint32_t *load_pam(const char *path, int *width, int *height) {
 }
 
 int main(int argc, char **argv) {
-  if (argc < 2 || argc > 3) {
-    fprintf(stderr, "Usage: %s <image.pam> [rrggbb]\n", argv[0]);
+  if (argc != 2) {
+    fprintf(stderr, "Usage: %s <image.pam>\n", argv[0]);
     return 2;
   }
-  // The image is optional: without it, the color alone. The color is the
-  // image's top-left pixel unless one is given.
+  // The rest of the screen takes the image's top-left color; without a
+  // readable image, it's black.
   uint32_t *image = load_pam(argv[1], &image_width, &image_height);
   uint32_t color = image ? image[0] : 0xff000000u;
-  if (argc == 3)
-    color = 0xff000000u | (uint32_t)strtoul(argv[2][0] == '#' ? argv[2] + 1 : argv[2], NULL, 16);
 
   struct wl_display *display = wl_display_connect(NULL);
   if (!display) {
@@ -228,13 +233,13 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  void *pixels;
-  color_buffer = shm_buffer(1, 1, &pixels);
-  *(uint32_t *)pixels = color;
+  color_buffer = shm_buffer(1, 1, &color);
+  if (!color_buffer) {
+    fprintf(stderr, "Couldn't make a shared memory buffer\n");
+    return 1;
+  }
   if (image) {
-    image_buffer = shm_buffer(image_width, image_height, &pixels);
-    if (image_buffer)
-      memcpy(pixels, image, (size_t)image_width * image_height * 4);
+    image_buffer = shm_buffer(image_width, image_height, image);
     free(image);
     malloc_trim(0);  // the decoded copy is in the shared buffer now; give it back
   }
