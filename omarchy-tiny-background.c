@@ -191,14 +191,16 @@ static uint32_t *load_pam(const char *path, int *width, int *height) {
     sscanf(line, "MAXVAL %d", &maxval);
   }
   uint32_t *pixels = NULL;
-  if (ok && *width > 0 && *height > 0 && *width <= 16384 && *height <= 16384 && (depth == 3 || depth == 4) && maxval == 255) {
+  if (ok && *width > 0 && *height > 0 && *width <= 16384 && *height <= 16384 && depth >= 1 && depth <= 4 && maxval == 255) {
     size_t count = (size_t)*width * *height;
     unsigned char *raw = malloc(count * depth);
     pixels = malloc(count * 4);
     if (raw && pixels && fread(raw, depth, count, f) == count) {
       for (size_t i = 0; i < count; i++) {
+        // Grayscale (DEPTH 1, or 2 with alpha) or RGB (3, or 4 with alpha).
         unsigned char *p = raw + i * depth;
-        pixels[i] = 0xff000000u | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+        unsigned char *rgb = depth < 3 ? (unsigned char[]){p[0], p[0], p[0]} : p;
+        pixels[i] = 0xff000000u | (uint32_t)rgb[0] << 16 | (uint32_t)rgb[1] << 8 | rgb[2];
       }
     } else {
       free(pixels);
