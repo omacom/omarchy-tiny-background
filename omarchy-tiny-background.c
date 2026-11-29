@@ -10,9 +10,7 @@
 // output (wp_viewporter), so the whole thing costs a few hundred kilobytes
 // beyond the image itself.
 #define _GNU_SOURCE
-#include <errno.h>
 #include <malloc.h>
-#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -69,11 +67,14 @@ static void layer_configure(void *data, struct zwlr_layer_surface_v1 *layer_surf
   if (width == 0 || height == 0)
     return;  // a size of 0 would be a viewporter protocol error
   wl_surface_attach(o->surface, color_buffer, 0, 0);
+  wl_surface_damage(o->surface, 0, 0, INT32_MAX, INT32_MAX);
   wp_viewport_set_destination(o->viewport, width, height);
   if (o->image_surface) {
-    int w = image_width / 2, h = image_height / 2;
+    // Half size, rounded up, so a 1-pixel side doesn't become a protocol error.
+    int w = (image_width + 1) / 2, h = (image_height + 1) / 2;
     wl_subsurface_set_position(o->subsurface, ((int)width - w) / 2, ((int)height - h) / 2);
     wl_surface_attach(o->image_surface, image_buffer, 0, 0);
+    wl_surface_damage(o->image_surface, 0, 0, INT32_MAX, INT32_MAX);
     wp_viewport_set_destination(o->image_viewport, w, h);
     wl_surface_commit(o->image_surface);
   }
@@ -134,7 +135,7 @@ static void show_on(struct output *o) {
 
 static void registry_global(void *data, struct wl_registry *registry, uint32_t name, const char *interface, uint32_t version) {
   if (strcmp(interface, wl_compositor_interface.name) == 0) {
-    compositor = wl_registry_bind(registry, name, &wl_compositor_interface, 4);
+    compositor = wl_registry_bind(registry, name, &wl_compositor_interface, version < 4 ? version : 4);
   } else if (strcmp(interface, wl_subcompositor_interface.name) == 0) {
     subcompositor = wl_registry_bind(registry, name, &wl_subcompositor_interface, 1);
   } else if (strcmp(interface, wl_shm_interface.name) == 0) {
@@ -145,8 +146,11 @@ static void registry_global(void *data, struct wl_registry *registry, uint32_t n
     viewporter = wl_registry_bind(registry, name, &wp_viewporter_interface, 1);
   } else if (strcmp(interface, wl_output_interface.name) == 0) {
     struct output *o = calloc(1, sizeof *o);
+    if (!o)
+      return;
     o->name = name;
-    o->wl_output = wl_registry_bind(registry, name, &wl_output_interface, 1);
+    // Version 3 lets the output be released when its monitor goes.
+    o->wl_output = wl_registry_bind(registry, name, &wl_output_interface, version < 3 ? version : 3);
     o->next = outputs;
     outputs = o;
     // A monitor plugged in later is shown at once; the ones there at start
@@ -163,7 +167,10 @@ static void registry_global_remove(void *data, struct wl_registry *registry, uin
     struct output *o = *link;
     if (o->name == name) {
       hide_on(o);
-      wl_output_destroy(o->wl_output);
+      if (wl_output_get_version(o->wl_output) >= 3)
+        wl_output_release(o->wl_output);
+      else
+        wl_output_destroy(o->wl_output);
       *link = o->next;
       free(o);
       return;
