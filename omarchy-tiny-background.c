@@ -124,7 +124,7 @@ static void show_on(struct output *o) {
   }
   wl_region_destroy(empty);
   o->layer_surface = zwlr_layer_shell_v1_get_layer_surface(layer_shell, o->surface, o->wl_output,
-                                                           ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND, "omarchy-monk-mode");
+                                                           ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND, "omarchy-tiny-background");
   zwlr_layer_surface_v1_set_anchor(o->layer_surface, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
                                                          ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
   zwlr_layer_surface_v1_set_exclusive_zone(o->layer_surface, -1);
